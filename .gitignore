@@ -1,0 +1,34 @@
+# Build artifacts
+*.o
+*.a
+*.so
+*.pyc
+__pycache__/
+.pytest_cache/
+build/
+dist/
+
+# IDE
+.vscode/
+.idea/
+*.swp
+*.swo
+*~
+
+# Platform IO
+.pio/
+.pioenvironment
+platformio.ini
+
+# Arduino
+*.elf
+*.hex
+*.elf.map
+
+# macOS
+.DS_Store
+.AppleDouble
+.LSOverride
+
+# Logs
+*.log
