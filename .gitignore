@@ -18,7 +18,6 @@ dist/
 # Platform IO
 .pio/
 .pioenvironment
-platformio.ini
 
 # Arduino
 *.elf

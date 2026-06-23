@@ -4,7 +4,7 @@
   Output to RCA composite video
 
   Serial protocol:
-  - USB serial at 2000000 baud (2 Mbps)
+  - USB serial at 115200 baud
   - Receive raw frame data: 320×240 = 76,800 bytes per frame
   - Each byte = 4-bit color index (0-15)
   - Frame format: [0xAA] [76,800 indexed bytes]
@@ -15,6 +15,8 @@
 
 #include <stdint.h>
 #include <string.h>
+#include "CompositeGraphics.h"
+#include "CompositeColorOutput.h"
 
 // Resolution
 #define SCREEN_WIDTH 320
@@ -23,7 +25,7 @@
 
 // Serial protocol
 #define FRAME_START 0xAA
-#define BAUD_RATE 2000000
+#define BAUD_RATE 115200
 
 // NTSC palette (16 colors)
 const uint16_t NTSCPalette[16] = {
@@ -45,9 +47,12 @@ const uint16_t NTSCPalette[16] = {
     0x8010,  // 15: Dark Magenta
 };
 
-// Framebuffers
-uint8_t frameBuffer[SCREEN_HEIGHT][SCREEN_WIDTH];      // Current frame (indexed)
-uint8_t nextFrameBuffer[SCREEN_HEIGHT][SCREEN_WIDTH];  // Incoming frame
+// Graphics and RCA output (static allocation - no heap needed)
+CompositeGraphics graphics(CompositeColorOutput::XRES, CompositeColorOutput::YRES);
+CompositeColorOutput composite(CompositeColorOutput::NTSC);
+
+// Framebuffer - single buffer (76.8KB)
+uint8_t frameBuffer[SCREEN_HEIGHT * SCREEN_WIDTH];
 
 // Reception state
 volatile uint32_t bytesReceived = 0;
@@ -58,7 +63,12 @@ volatile unsigned long lastFrameTime = 0;
 void setup() {
     // Initialize serial at high speed
     Serial.begin(BAUD_RATE);
-    delay(500);
+    delay(1000);
+
+    // Ensure serial is flushed and ready
+    while (!Serial.availableForWrite()) {
+        delay(10);
+    }
 
     Serial.println("\n\nPi-ESP32-RCA Bridge (Serial Mode) starting...");
     Serial.print("Baud rate: ");
@@ -67,11 +77,19 @@ void setup() {
     Serial.println("Resolution: 320x240");
     Serial.println("Colors: 16 (4-bit indexed)");
     Serial.println("Frame rate: 15 FPS");
+    Serial.println("Free DRAM: ");
+    Serial.print(ESP.getFreeHeap());
+    Serial.println(" bytes");
     Serial.println("Waiting for video stream from Raspberry Pi...\n");
 
-    // Initialize framebuffers
+    // Initialize framebuffer
     memset(frameBuffer, 0, FRAME_BUFFER_SIZE);
-    memset(nextFrameBuffer, 0, FRAME_BUFFER_SIZE);
+
+    // Allocate graphics buffer for RCA rendering
+    graphics.allocate();
+    if (!graphics.allocated) {
+        Serial.println("ERROR: Failed to allocate graphics buffer!");
+    }
 
     lastFrameTime = millis();
 }
@@ -89,17 +107,12 @@ void loop() {
 
         // If we've seen frame start, receive frame data
         if (bytesReceived < FRAME_BUFFER_SIZE) {
-            int y = bytesReceived / SCREEN_WIDTH;
-            int x = bytesReceived % SCREEN_WIDTH;
-
-            // Store 4-bit color index
-            nextFrameBuffer[y][x] = byte & 0x0F;
+            // Store 4-bit color index directly to framebuffer
+            frameBuffer[bytesReceived] = byte & 0x0F;
             bytesReceived++;
 
             // Frame complete when we've received all pixels
             if (bytesReceived == FRAME_BUFFER_SIZE) {
-                // Swap buffers
-                memcpy(frameBuffer, nextFrameBuffer, FRAME_BUFFER_SIZE);
                 frameComplete = true;
                 frameCount++;
 
@@ -120,6 +133,12 @@ void loop() {
         }
     }
 
+    // Render frame to RCA if new frame received
+    if (frameComplete) {
+        frameComplete = false;
+        renderFrameToRCA();
+    }
+
     // Monitor reception
     static unsigned long lastStatus = 0;
     if (millis() - lastStatus > 5000) {
@@ -132,21 +151,30 @@ void loop() {
     delay(10);
 }
 
-// Helper: Convert indexed color to RGB565 for graphics output
-uint16_t getPixelRGB565(int x, int y) {
-    if (x < 0 || x >= SCREEN_WIDTH || y < 0 || y >= SCREEN_HEIGHT) {
-        return 0;
+// Render indexed color framebuffer to RCA composite
+void renderFrameToRCA() {
+    if (!graphics.allocated || !graphics.pixels) {
+        return;  // Graphics buffer not available
     }
-    uint8_t colorIndex = frameBuffer[y][x] & 0x0F;
-    return NTSCPalette[colorIndex];
-}
 
-// TODO: Integrate with CompositeGraphics library for RCA output
-// void displayFrameOnRCA() {
-//     for (int y = 0; y < SCREEN_HEIGHT; y++) {
-//         for (int x = 0; x < SCREEN_WIDTH; x++) {
-//             uint16_t color = getPixelRGB565(x, y);
-//             graphics.dot(x, y, (color >> 11) << 3, ((color >> 5) & 0x3F) << 2, (color & 0x1F) << 3);
-//         }
-//     }
-// }
+    graphics.clear(0);  // Clear to black
+
+    // Draw each pixel from indexed color to RGB
+    for (int y = 0; y < SCREEN_HEIGHT; y++) {
+        for (int x = 0; x < SCREEN_WIDTH; x++) {
+            int index = y * SCREEN_WIDTH + x;
+            uint8_t colorIndex = frameBuffer[index] & 0x0F;
+            uint16_t rgb565 = NTSCPalette[colorIndex];
+
+            // Extract RGB from RGB565
+            uint8_t r = (rgb565 >> 11) << 3;      // 5 bits to 8 bits
+            uint8_t g = ((rgb565 >> 5) & 0x3F) << 2;  // 6 bits to 8 bits
+            uint8_t b = (rgb565 & 0x1F) << 3;     // 5 bits to 8 bits
+
+            graphics.setPixel(x, y, r, g, b);
+        }
+    }
+
+    // Render to composite output
+    composite.render(graphics);
+}
