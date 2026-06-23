@@ -4,15 +4,13 @@
 
 ## Architecture
 
-- **Raspberry Pi 4B**: GPIO output driver sending RGB565 pixel data (16-bit/pixel)
-- **ESP32**: GPIO input receiver, framebuffer, composite video output via RCA
+- **Raspberry Pi 4B**: GPIO output driver, converts image to indexed color, sends palette indices
+- **ESP32**: GPIO input receiver (5-bit color index), palette lookup, RCA composite output
 
 ## Pin Configuration
 
-### GPIO Data Lines (16-bit RGB565)
-- `R[4:0]` = Pi GPIO 27, 26, 25, 24, 23 → ESP32 GPIO 15, 14, 13, 12, 11
-- `G[5:0]` = Pi GPIO 22, 21, 20, 19, 18, 17 → ESP32 GPIO 10, 9, 8, 7, 6, 5
-- `B[4:0]` = Pi GPIO 16, 15, 14, 13, 12 → ESP32 GPIO 4, 3, 2, 1, 0
+### GPIO Data Lines (5-bit indexed color)
+- `COLOR[4:0]` = Pi GPIO 27, 26, 25, 24, 23 → ESP32 GPIO 15, 14, 13, 12, 11
 
 ### Control Signals
 - `VSYNC` = Pi GPIO 10 → ESP32 GPIO 35 (input only)
@@ -23,10 +21,11 @@
 ## Data Format
 
 **Resolution:** 320×240  
-**Color Format:** RGB565 (16 bits per pixel)  
-**Frame Size:** 320 × 240 × 2 bytes = 153,600 bytes  
-**Framebuffer Size:** ~156KB (fits in ESP32 RAM)  
-**Data Rate:** ~30 FPS = 4.6 MB/sec (GPIO feasible)
+**Color Format:** Indexed palette (5 bits = 32 colors max, using 17 NTSC colors)  
+**Frame Size:** 320 × 240 bytes = 76,800 bytes (half of RGB565!)  
+**Framebuffer Size:** ~78KB (tight but fits in ESP32 RAM)  
+**Data Rate:** ~30 FPS = 2.3 MB/sec  
+**Total GPIO Pins:** 8 (5 data + 3 sync)
 
 ## Timing
 

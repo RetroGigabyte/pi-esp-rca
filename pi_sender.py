@@ -1,14 +1,13 @@
 #!/usr/bin/env python3
 """
-Raspberry Pi 4B GPIO driver for parallel RGB565 video output
-Sends 16-bit color data + sync signals to ESP32
+Raspberry Pi 4B GPIO driver for indexed color video output
+Sends 5-bit color indices + sync signals to ESP32
+Total: 8 GPIO pins (vs 20 for RGB565!)
 
 Pin assignments:
-- R[4:0] = GPIO 27, 26, 25, 24, 23
-- G[5:0] = GPIO 22, 21, 20, 19, 18, 17
-- B[4:0] = GPIO 16, 15, 14, 13, 12
-- VSYNC = GPIO 10
+- COLOR[0:4] = GPIO 23, 24, 25, 26, 27 (LSB to MSB)
 - HSYNC = GPIO 9
+- VSYNC = GPIO 10
 - PCLK = GPIO 8 (pixel clock)
 """
 
@@ -18,9 +17,7 @@ from PIL import Image, ImageDraw
 import sys
 
 # GPIO pin definitions
-GPIO_R = [27, 26, 25, 24, 23]        # R4-R0
-GPIO_G = [22, 21, 20, 19, 18, 17]    # G5-G0
-GPIO_B = [16, 15, 14, 13, 12]        # B4-B0
+GPIO_COLOR = [23, 24, 25, 26, 27]   # COLOR[0:4] - 5-bit color index
 GPIO_VSYNC = 10
 GPIO_HSYNC = 9
 GPIO_PCLK = 8
@@ -28,10 +25,31 @@ GPIO_PCLK = 8
 # Display parameters
 SCREEN_WIDTH = 320
 SCREEN_HEIGHT = 240
-PIXEL_CLOCK_US = 1.0  # Pixel clock period in microseconds (~1 MHz)
+PIXEL_CLOCK_US = 1.0  # Pixel clock period (~1 MHz)
 FRAME_RATE = 30      # Target 30 FPS
 
-class RGBSender:
+# NTSC palette (17 colors from previous RCA project)
+NTSC_PALETTE = [
+    (0x00, 0x00, 0x00),  # 0: Black
+    (0xFF, 0x00, 0x00),  # 1: Red
+    (0xFF, 0x80, 0x00),  # 2: Orange
+    (0xFF, 0xFF, 0x00),  # 3: Yellow
+    (0x00, 0xFF, 0x00),  # 4: Green
+    (0x00, 0xFF, 0xFF),  # 5: Cyan
+    (0x00, 0x00, 0xFF),  # 6: Blue
+    (0xFF, 0x00, 0xFF),  # 7: Magenta
+    (0xFF, 0xFF, 0xFF),  # 8: White
+    (0x80, 0x00, 0x00),  # 9: Dark Red
+    (0x80, 0x40, 0x00),  # 10: Dark Orange
+    (0x80, 0xFF, 0x00),  # 11: Dark Yellow
+    (0x00, 0x40, 0x00),  # 12: Dark Green
+    (0x00, 0x40, 0xFF),  # 13: Dark Cyan
+    (0x00, 0x00, 0x80),  # 14: Dark Blue
+    (0x80, 0x00, 0x80),  # 15: Dark Magenta
+    (0xC0, 0xC0, 0xC0),  # 16: Gray
+]
+
+class IndexedColorSender:
     def __init__(self):
         GPIO.setmode(GPIO.BCM)
         self.setupPins()
@@ -40,33 +58,34 @@ class RGBSender:
 
     def setupPins(self):
         """Configure GPIO pins as outputs"""
-        allPins = GPIO_R + GPIO_G + GPIO_B + [GPIO_VSYNC, GPIO_HSYNC, GPIO_PCLK]
+        allPins = GPIO_COLOR + [GPIO_VSYNC, GPIO_HSYNC, GPIO_PCLK]
         for pin in allPins:
             GPIO.setup(pin, GPIO.OUT)
             GPIO.output(pin, GPIO.LOW)
-        print(f"Configured {len(allPins)} GPIO pins for output")
+        print(f"Configured {len(allPins)} GPIO pins for output (8 pins total)")
 
-    def setRGB565(self, color):
-        """Set GPIO pins to represent an RGB565 color value"""
-        # Extract components
-        r = (color >> 11) & 0x1F   # 5 bits
-        g = (color >> 5) & 0x3F    # 6 bits
-        b = color & 0x1F           # 5 bits
+    def setColorIndex(self, colorIndex):
+        """Set GPIO pins to represent a 5-bit color index"""
+        colorIndex = colorIndex & 0x1F  # 5-bit mask
 
-        # Set R pins (GPIO 27, 26, 25, 24, 23 = R4, R3, R2, R1, R0)
+        # Set COLOR[0:4] pins (GPIO 23-27 = bits 0-4)
         for i in range(5):
-            bit = (r >> (4 - i)) & 1
-            GPIO.output(GPIO_R[i], GPIO.HIGH if bit else GPIO.LOW)
+            bit = (colorIndex >> i) & 1
+            GPIO.output(GPIO_COLOR[i], GPIO.HIGH if bit else GPIO.LOW)
 
-        # Set G pins (GPIO 22, 21, 20, 19, 18, 17 = G5, G4, G3, G2, G1, G0)
-        for i in range(6):
-            bit = (g >> (5 - i)) & 1
-            GPIO.output(GPIO_G[i], GPIO.HIGH if bit else GPIO.LOW)
+    def rgbToColorIndex(self, r, g, b):
+        """Find closest color index in NTSC palette for given RGB"""
+        minDist = float('inf')
+        bestIndex = 0
 
-        # Set B pins (GPIO 16, 15, 14, 13, 12 = B4, B3, B2, B1, B0)
-        for i in range(5):
-            bit = (b >> (4 - i)) & 1
-            GPIO.output(GPIO_B[i], GPIO.HIGH if bit else GPIO.LOW)
+        for idx, (pr, pg, pb) in enumerate(NTSC_PALETTE):
+            # Euclidean distance in RGB space
+            dist = (r - pr) ** 2 + (g - pg) ** 2 + (b - pb) ** 2
+            if dist < minDist:
+                minDist = dist
+                bestIndex = idx
+
+        return bestIndex
 
     def pulsePixelClock(self):
         """Send a pixel clock pulse (rising edge latches data)"""
@@ -76,14 +95,14 @@ class RGBSender:
         time.sleep(PIXEL_CLOCK_US * 0.1e-6)  # Hold low briefly
         self.pixelCount += 1
 
-    def sendLine(self, pixels):
-        """Send a single scanline of pixels"""
+    def sendLine(self, colorIndices):
+        """Send a single scanline of color indices"""
         # HSYNC active (high)
         GPIO.output(GPIO_HSYNC, GPIO.HIGH)
 
         # Send all pixels in this line
-        for color in pixels:
-            self.setRGB565(color)
+        for colorIndex in colorIndices:
+            self.setColorIndex(colorIndex)
             self.pulsePixelClock()
             time.sleep(PIXEL_CLOCK_US * 1e-6)
 
@@ -92,7 +111,7 @@ class RGBSender:
         time.sleep(10e-6)  # Retrace time
 
     def sendFrame(self, frameBuffer):
-        """Send a complete frame"""
+        """Send a complete frame (array of color indices)"""
         # VSYNC active (high)
         GPIO.output(GPIO_VSYNC, GPIO.HIGH)
 
@@ -108,42 +127,29 @@ class RGBSender:
         self.frameCount += 1
 
     def generateTestPattern(self):
-        """Generate a test frame with color gradient"""
+        """Generate a test frame with color gradient using indexed colors"""
         frameBuffer = []
         for y in range(SCREEN_HEIGHT):
             line = []
             for x in range(SCREEN_WIDTH):
-                # Color gradient
-                r = int((x / SCREEN_WIDTH) * 31)      # 5 bits
-                g = int((y / SCREEN_HEIGHT) * 63)     # 6 bits
-                b = int(((x + y) / (SCREEN_WIDTH + SCREEN_HEIGHT)) * 31)  # 5 bits
-
-                # Pack into RGB565
-                color = (r << 11) | (g << 5) | b
-                line.append(color)
+                # Cycle through palette colors based on position
+                colorIndex = ((x + y) // 30) % len(NTSC_PALETTE)
+                line.append(colorIndex)
             frameBuffer.append(line)
         return frameBuffer
 
     def generateColorBars(self):
         """Generate color bar test pattern"""
         frameBuffer = []
-        colors = [
-            0xF800,  # Red
-            0xFC00,  # Orange
-            0xFFE0,  # Yellow
-            0x07E0,  # Green
-            0x001F,  # Blue
-            0xF81F,  # Magenta
-            0xFFFF,  # White
-            0x0000,  # Black
-        ]
-        barWidth = SCREEN_WIDTH // len(colors)
+        # Use first 8 colors from palette
+        numBars = 8
+        barWidth = SCREEN_WIDTH // numBars
 
         for y in range(SCREEN_HEIGHT):
             line = []
             for x in range(SCREEN_WIDTH):
-                colorIdx = (x // barWidth) % len(colors)
-                line.append(colors[colorIdx])
+                colorIndex = (x // barWidth) % numBars
+                line.append(colorIndex)
             frameBuffer.append(line)
         return frameBuffer
 
@@ -172,7 +178,7 @@ class RGBSender:
 
 def main():
     if len(sys.argv) < 2:
-        print("Usage: python3 pi_sender.py <pattern> [count]")
+        print("Usage: sudo python3 pi_sender.py <pattern> [count]")
         print("  pattern: gradient, bars")
         print("  count: number of frames to send (default: 30)")
         sys.exit(1)
@@ -181,7 +187,8 @@ def main():
     count = int(sys.argv[2]) if len(sys.argv) > 2 else 30
 
     try:
-        sender = RGBSender()
+        sender = IndexedColorSender()
+        print(f"Using {len(NTSC_PALETTE)} color palette (NTSC)")
         sender.sendTestFrames(count, pattern)
     except KeyboardInterrupt:
         print("\nInterrupted")

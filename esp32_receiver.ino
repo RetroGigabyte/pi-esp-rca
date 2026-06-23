@@ -1,13 +1,15 @@
 /*
   Pi-ESP32-RCA Video Bridge
-  ESP32 firmware: Receive RGB565 pixels via GPIO from Raspberry Pi
+  ESP32 firmware: Receive 5-bit indexed color pixels via GPIO from Raspberry Pi
   Output to RCA composite video
 
-  Pin assignments (16-bit RGB565 + sync signals):
-  - Data lines: GPIO 0-15 (R4-0 on 15,14,13,12,11; G5-0 on 10,9,8,7,6,5; B4-0 on 4,3,2,1,0)
+  Pin assignments (5-bit indexed color + sync signals):
+  - Data lines: GPIO 11,12,13,14,15 (COLOR[0:4] from Pi GPIO 23,24,25,26,27)
   - VSYNC: GPIO 35 (input, interrupt)
   - HSYNC: GPIO 36 (input, interrupt)
   - PCLK: GPIO 37 (input, interrupt - pixel clock)
+
+  Total: 8 GPIO pins (vs 20 for RGB565!)
 */
 
 #include <stdint.h>
@@ -16,17 +18,43 @@
 // Resolution
 #define SCREEN_WIDTH 320
 #define SCREEN_HEIGHT 240
-#define FRAME_BUFFER_SIZE (SCREEN_WIDTH * SCREEN_HEIGHT * 2)  // RGB565 = 2 bytes/pixel
+#define FRAME_BUFFER_SIZE (SCREEN_WIDTH * SCREEN_HEIGHT)  // 1 byte/pixel (indexed)
 
-// GPIO pin definitions
-#define GPIO_DATA_PORT_REG GPIOA_IDR  // Port to read 16-bit color data
-#define GPIO_PCLK 37   // Pixel clock input (rising edge = latch pixel)
-#define GPIO_HSYNC 36  // Horizontal sync (active high)
-#define GPIO_VSYNC 35  // Vertical sync (active high)
+// GPIO pin definitions for 5-bit color index
+#define GPIO_COLOR_0 11  // LSB
+#define GPIO_COLOR_1 12
+#define GPIO_COLOR_2 13
+#define GPIO_COLOR_3 14
+#define GPIO_COLOR_4 15  // MSB
+#define GPIO_PCLK 37     // Pixel clock (rising edge = latch)
+#define GPIO_HSYNC 36    // Horizontal sync
+#define GPIO_VSYNC 35    // Vertical sync
+
+// NTSC palette (17 colors from previous RCA project)
+const uint16_t NTSCPalette[32] = {
+    0x0000,  // 0: Black
+    0xF800,  // 1: Red
+    0xFC00,  // 2: Orange
+    0xFFE0,  // 3: Yellow
+    0x07E0,  // 4: Green
+    0x07FF,  // 5: Cyan
+    0x001F,  // 6: Blue
+    0xF81F,  // 7: Magenta
+    0xFFFF,  // 8: White
+    0x8000,  // 9: Dark Red
+    0x8400,  // 10: Dark Orange
+    0x8FE0,  // 11: Dark Yellow
+    0x0400,  // 12: Dark Green
+    0x041F,  // 13: Dark Cyan
+    0x0010,  // 14: Dark Blue
+    0x8010,  // 15: Dark Magenta
+    0xC618,  // 16: Gray
+    0x0000, 0x0000, 0x0000, 0x0000, 0x0000, 0x0000, 0x0000, 0x0000, 0x0000, 0x0000, 0x0000, 0x0000, 0x0000, 0x0000, 0x0000  // Padding
+};
 
 // Framebuffer - stores current frame being displayed + next frame being received
-uint16_t frameBuffer[SCREEN_HEIGHT][SCREEN_WIDTH];
-uint16_t nextFrameBuffer[SCREEN_HEIGHT][SCREEN_WIDTH];
+uint8_t frameBuffer[SCREEN_HEIGHT][SCREEN_WIDTH];
+uint8_t nextFrameBuffer[SCREEN_HEIGHT][SCREEN_WIDTH];
 
 // Reception state
 volatile uint16_t pixelX = 0;
@@ -36,40 +64,21 @@ volatile bool vsyncActive = false;
 volatile bool hsyncActive = false;
 volatile uint32_t pixelCount = 0;
 
-// Composite graphics output (using library from previous project)
-// Would integrate CompositeGraphics library here for RCA output
-HardwareSerial debugSerial(0);
-
-// ISR for pixel clock - latches color data on rising edge
+// ISR for pixel clock - latches 5-bit color index on rising edge
 void IRAM_ATTR onPixelClock() {
-    // Read 16-bit color from GPIO pins
-    uint16_t color = 0;
+    // Read 5-bit color index from GPIO pins
+    uint8_t colorIndex = 0;
 
-    // Read R4-0 from GPIO 15,14,13,12,11
-    color |= ((gpio_get(15) ? 1 : 0) << 15);
-    color |= ((gpio_get(14) ? 1 : 0) << 14);
-    color |= ((gpio_get(13) ? 1 : 0) << 13);
-    color |= ((gpio_get(12) ? 1 : 0) << 12);
-    color |= ((gpio_get(11) ? 1 : 0) << 11);
+    // Read COLOR[0:4] from GPIO 11-15
+    colorIndex |= ((digitalRead(GPIO_COLOR_0) ? 1 : 0) << 0);
+    colorIndex |= ((digitalRead(GPIO_COLOR_1) ? 1 : 0) << 1);
+    colorIndex |= ((digitalRead(GPIO_COLOR_2) ? 1 : 0) << 2);
+    colorIndex |= ((digitalRead(GPIO_COLOR_3) ? 1 : 0) << 3);
+    colorIndex |= ((digitalRead(GPIO_COLOR_4) ? 1 : 0) << 4);
 
-    // Read G5-0 from GPIO 10,9,8,7,6,5
-    color |= ((gpio_get(10) ? 1 : 0) << 10);
-    color |= ((gpio_get(9) ? 1 : 0) << 9);
-    color |= ((gpio_get(8) ? 1 : 0) << 8);
-    color |= ((gpio_get(7) ? 1 : 0) << 7);
-    color |= ((gpio_get(6) ? 1 : 0) << 6);
-    color |= ((gpio_get(5) ? 1 : 0) << 5);
-
-    // Read B4-0 from GPIO 4,3,2,1,0
-    color |= ((gpio_get(4) ? 1 : 0) << 4);
-    color |= ((gpio_get(3) ? 1 : 0) << 3);
-    color |= ((gpio_get(2) ? 1 : 0) << 2);
-    color |= ((gpio_get(1) ? 1 : 0) << 1);
-    color |= ((gpio_get(0) ? 1 : 0) << 0);
-
-    // Store pixel if within active frame bounds
+    // Store pixel index if within active frame bounds
     if (hsyncActive && vsyncActive && pixelX < SCREEN_WIDTH && pixelY < SCREEN_HEIGHT) {
-        nextFrameBuffer[pixelY][pixelX] = color;
+        nextFrameBuffer[pixelY][pixelX] = colorIndex & 0x1F;  // 5-bit mask
     }
 
     pixelX++;
@@ -105,16 +114,18 @@ void setup() {
     // Initialize serial for debug output
     Serial.begin(115200);
     delay(1000);
-    Serial.println("\n\nPi-ESP32-RCA Receiver starting...");
+    Serial.println("\n\nPi-ESP32-RCA Receiver (Indexed Color) starting...");
 
     // Initialize framebuffers
     memset(frameBuffer, 0, FRAME_BUFFER_SIZE);
     memset(nextFrameBuffer, 0, FRAME_BUFFER_SIZE);
 
-    // Configure data GPIO pins as inputs
-    for (int i = 0; i < 16; i++) {
-        pinMode(i, INPUT);
-    }
+    // Configure 5-bit color index input pins
+    pinMode(GPIO_COLOR_0, INPUT);
+    pinMode(GPIO_COLOR_1, INPUT);
+    pinMode(GPIO_COLOR_2, INPUT);
+    pinMode(GPIO_COLOR_3, INPUT);
+    pinMode(GPIO_COLOR_4, INPUT);
 
     // Configure sync pins as inputs
     pinMode(GPIO_PCLK, INPUT);
@@ -126,7 +137,8 @@ void setup() {
     attachInterrupt(GPIO_HSYNC, onHsync, CHANGE);
     attachInterrupt(GPIO_VSYNC, onVsync, CHANGE);
 
-    Serial.println("GPIO receivers configured");
+    Serial.println("GPIO receivers configured (8 pins: 5 data + 3 sync)");
+    Serial.println("Color palette: 17 NTSC colors (32 max)");
     Serial.println("Waiting for video signal from Raspberry Pi...");
 }
 
@@ -162,18 +174,24 @@ void loop() {
     delay(100);
 }
 
+// Convert indexed color framebuffer to RGB565 for graphics output
+uint16_t getFramePixelRGB565(int x, int y) {
+    if (x < 0 || x >= SCREEN_WIDTH || y < 0 || y >= SCREEN_HEIGHT) {
+        return 0;
+    }
+    uint8_t colorIndex = frameBuffer[y][x];
+    return NTSCPalette[colorIndex & 0x1F];
+}
+
 // Test pattern generator for debugging (if no Pi signal)
 void generateTestPattern() {
+    // Generate color bar pattern with palette indices
+    uint8_t barWidth = SCREEN_WIDTH / 8;
     for (int y = 0; y < SCREEN_HEIGHT; y++) {
         for (int x = 0; x < SCREEN_WIDTH; x++) {
-            // Create color gradient
-            uint8_t r = (x * 255) / SCREEN_WIDTH;
-            uint8_t g = (y * 255) / SCREEN_HEIGHT;
-            uint8_t b = ((x + y) * 255) / (SCREEN_WIDTH + SCREEN_HEIGHT);
-
-            // Convert RGB888 to RGB565
-            uint16_t color = ((r >> 3) << 11) | ((g >> 2) << 5) | (b >> 3);
-            frameBuffer[y][x] = color;
+            uint8_t colorIndex = (x / barWidth) % 8;  // Cycle through first 8 colors
+            frameBuffer[y][x] = colorIndex;
         }
     }
+    Serial.println("Test pattern generated (color bars)");
 }

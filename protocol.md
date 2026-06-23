@@ -1,40 +1,58 @@
-# Pi-ESP32 Parallel RGB565 Protocol
+# Pi-ESP32 Parallel Indexed Color Protocol
 
 ## Overview
 
-Parallel RGB565 video transfer via GPIO with synchronization signals for proper frame/line timing.
+Parallel indexed color (5-bit) video transfer via **8 GPIO pins** for minimum pin usage while maintaining full 30 FPS.
 
 ## Data Format
 
-**RGB565:** 16 bits per pixel
-- R (Red): Bits 15-11 (5 bits) → 0-31
-- G (Green): Bits 10-5 (6 bits) → 0-63  
-- B (Blue): Bits 4-0 (5 bits) → 0-31
+**Indexed Color:** 5 bits per pixel (32 colors max, using 17 NTSC colors)
+- Color Index: Bits 4-0 → 0-31 (mapped to NTSC palette)
 
 **Resolution:** 320×240 pixels  
-**Frame Size:** 153,600 bytes (320 × 240 × 2)  
-**Data Rate:** ~30 FPS = 2.4 MHz pixel clock nominal
+**Frame Size:** 76,800 bytes (320 × 240 × 1) — **half of RGB565!**  
+**Data Rate:** ~30 FPS ≈ 2.3 Mbps (slower than RGB565)  
+**Total GPIO Pins:** **8** (vs 20 for RGB565 or 16 for raw RGB)
 
 ## Pin Assignments
 
-### Color Data (16 GPIO pins)
+### Color Data (5 GPIO pins)
 ```
-Red (5 bits):       GPIO 27, 26, 25, 24, 23  (MSB to LSB)
-Green (6 bits):     GPIO 22, 21, 20, 19, 18, 17  (MSB to LSB)
-Blue (5 bits):      GPIO 16, 15, 14, 13, 12  (MSB to LSB)
+COLOR[0] (LSB):  Pi GPIO 23 → ESP32 GPIO 11
+COLOR[1]:        Pi GPIO 24 → ESP32 GPIO 12
+COLOR[2]:        Pi GPIO 25 → ESP32 GPIO 13
+COLOR[3]:        Pi GPIO 26 → ESP32 GPIO 14
+COLOR[4] (MSB):  Pi GPIO 27 → ESP32 GPIO 15
 ```
 
 ### Control Signals (3 GPIO pins)
 ```
-PCLK (Pixel Clock): GPIO 8  (Rising edge latches color)
-HSYNC (H. Sync):    GPIO 9  (High = active line, Low = retrace)
-VSYNC (V. Sync):    GPIO 10 (High = active frame, Low = retrace)
+PCLK (Pixel Clock): Pi GPIO 8  → ESP32 GPIO 37 (Rising edge latches index)
+HSYNC (H. Sync):    Pi GPIO 9  → ESP32 GPIO 36 (High = active line, Low = retrace)
+VSYNC (V. Sync):    Pi GPIO 10 → ESP32 GPIO 35 (High = active frame, Low = retrace)
 ```
 
 ### Ground
 ```
-GND: Common ground between Pi and ESP32
+GND: Pi GND → ESP32 GND (common reference)
 ```
+
+## NTSC Color Palette
+
+17 predefined colors (from previous RCA graphics project):
+
+| Index | Color      | RGB      | Hue |
+|-------|-----------|----------|-----|
+| 0     | Black     | 000000   | —   |
+| 1     | Red       | FF0000   | 0°  |
+| 2     | Orange    | FF8000   | 30° |
+| 3     | Yellow    | FFFF00   | 60° |
+| 4     | Green     | 00FF00   | 120°|
+| 5     | Cyan      | 00FFFF   | 180°|
+| 6     | Blue      | 0000FF   | 240°|
+| 7     | Magenta   | FF00FF   | 300°|
+| 8     | White     | FFFFFF   | —   |
+| 9-16  | Dark variants | —     | —   |
 
 ## Timing
 

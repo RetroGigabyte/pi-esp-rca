@@ -5,42 +5,33 @@
 - **Raspberry Pi 4B** (or Pi Zero/Pi 5 with GPIO)
 - **ESP32-DevKit-V1** (or compatible)
 - **RCA Composite Cable** (or HDMI-to-composite converter)
-- **Jumper wires** (20× female-to-female or male-to-male with adapters)
-- **Breadboard** (or GPIO header connectors)
+- **Jumper wires** (8× female-to-female, plus GND) — **much simpler than RGB565!**
+- **Breadboard** (optional, for organizing connections)
 - **USB cables** (for Pi and ESP32 power/serial)
-- **100 nF capacitors** (optional: for noise filtering, 1 per GPIO line)
+- **100 nF capacitors** (optional: 4-8 for noise filtering on data lines)
 
 ## Pin Wiring Guide
 
-### Color Data Lines (16 GPIO pins)
+### Indexed Color Data (5 GPIO pins)
+
+| Signal   | Pi GPIO | ESP32 GPIO | Wire Color |
+|----------|---------|------------|-----------|
+| COLOR[0] | 23      | 11         | Red       |
+| COLOR[1] | 24      | 12         | Orange    |
+| COLOR[2] | 25      | 13         | Yellow    |
+| COLOR[3] | 26      | 14         | Green     |
+| COLOR[4] | 27      | 15         | Blue      |
+
+### Sync/Clock Signals (3 GPIO pins + GND)
 
 | Signal | Pi GPIO | ESP32 GPIO | Wire Color |
 |--------|---------|------------|-----------|
-| R4     | 27      | 15         | Red       |
-| R3     | 26      | 14         | Red       |
-| R2     | 25      | 13         | Red       |
-| R1     | 24      | 12         | Red       |
-| R0     | 23      | 11         | Red       |
-| G5     | 22      | 10         | Green     |
-| G4     | 21      | 9          | Green     |
-| G3     | 20      | 8          | Green     |
-| G2     | 19      | 7          | Green     |
-| G1     | 18      | 6          | Green     |
-| G0     | 17      | 5          | Green     |
-| B4     | 16      | 4          | Blue      |
-| B3     | 15      | 3          | Blue      |
-| B2     | 14      | 2          | Blue      |
-| B1     | 13      | 1          | Blue      |
-| B0     | 12      | 0          | Blue      |
-
-### Control Signals (3 GPIO pins + GND)
-
-| Signal | Pi GPIO | ESP32 GPIO | Wire Color |
-|--------|---------|------------|-----------|
-| PCLK   | 8       | 37         | Yellow    |
-| HSYNC  | 9       | 36         | Orange    |
+| PCLK   | 8       | 37         | Cyan      |
+| HSYNC  | 9       | 36         | Magenta   |
 | VSYNC  | 10      | 35         | Purple    |
 | GND    | GND     | GND        | Black     |
+
+**Total: 8 wires** (vs 20 for RGB565!)
 
 ## Physical Layout
 
